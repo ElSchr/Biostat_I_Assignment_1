@@ -241,35 +241,61 @@ summary(fit)
 anova(fit_main, fit, test = "Chisq")    # LR test for the age x arcus interaction
 AIC(fit_main, fit)
 
-# Task 3c: predicted risk of CHD for every person, from the final model
-dc$risk <- fitted(fit)
+# Task 3c: predicted risk of CHD for every person, from the final model, added to the data
+dc$risk <- fitted(fit)        # same as predict(fit, type = "response")
+summary(dc$risk)              # distribution of the predicted risks
+tapply(dc$risk, dc$chd69, summary)   # predicted risks among non-cases (0) and cases (1)
+c(mean_predicted = mean(dc$risk), observed_prevalence = mean(dc$chd69))
+head(dc[, c("id", "age0", "arcus0", "chd69", "risk")])
 # <<< STUDENT MODEL END
 summary(dc$risk)
 
 # ---------------------------------------------------------------- 4. Discrimination
 # a. ROC curve and AUC with 95% CI
+par(mar = c(5.1, 4.1, 4.1, 2.1))
 rp <- roc_points(dc$chd69, dc$risk)
-plot(1 - rp$spec, rp$sens, type = "l", lwd = 2, col = "red", xlab = "1 - specificity", ylab = "Sensitivity", main = "ROC curve")
+plot(c(0, rev(1 - rp$spec)), c(0, rev(rp$sens)), type = "l", lwd = 2, col = "blue", xlab = "1 - specificity", ylab = "Sensitivity", main = "ROC curve")
 abline(0, 1, lty = 3)
-auc_app <- auc(dc$chd69, dc$risk)
-ci_app  <- auc_ci(dc$chd69, dc$risk)
+auc_app <- auc(dc$chd69, dc$risk)                 # apparent AUC (Mann-Whitney)
+ci_app  <- auc_ci(dc$chd69, dc$risk)              # 95% percentile bootstrap CI (1000 resamples)
 c(AUC = auc_app, ci_app)
 
+# Same ROC curve saved as a PNG for the report (task4a.png in the working directory)
+png("task4a.png", width = 1800, height = 1800, res = 300)
+plot(c(0, rev(1 - rp$spec)), c(0, rev(rp$sens)), type = "l", lwd = 2, col = "blue", xlim = c(0, 1), ylim = c(0, 1),
+     xlab = "1 - specificity", ylab = "Sensitivity", main = "ROC curve, final model")
+abline(0, 1, lty = 3)
+legend("bottomright", sprintf("AUC = %.3f (95%% CI %.3f-%.3f)", auc_app, ci_app[1], ci_app[2]),
+       col = "blue", lwd = 2, bty = "n")
+dev.off()   # closes the PNG; the file is saved in the working directory, see getwd()
+
 # b. Threshold that maximises sensitivity + specificity
-best <- rp[which.max(rp$youden), ]
+best <- rp[which.max(rp$youden), ]   # Youden index J = sens + spec - 1 is maximal here
 best
-points(1 - best$spec, best$sens, pch = 16, col = "green", cex = 1.5)
+points(1 - best$spec, best$sens, pch = 16, col = "red", cex = 1.5)
+best_lab <- sprintf("Threshold %.1f%%\nSensitivity %.2f\nSpecificity %.2f", 100 * best$threshold, best$sens, best$spec)
+text(1 - best$spec - 0.03, best$sens + 0.03, best_lab, adj = c(1, 0), cex = 0.8)   # label above-left of the point
+
+# 2x2 table at the chosen threshold (predict "case" if risk >= threshold)
+pred_case <- dc$risk >= best$threshold
+table(predicted = factor(pred_case, levels = c(TRUE, FALSE), labels = c("CHD", "No CHD")),
+      observed  = factor(dc$chd69,  levels = c(1, 0),        labels = c("CHD", "No CHD")))
+
+# ROC curve with the chosen threshold, saved as a PNG for the report (task4b.png in the working directory)
+png("task4b.png", width = 1800, height = 1800, res = 300)
+plot(c(0, rev(1 - rp$spec)), c(0, rev(rp$sens)), type = "l", lwd = 2, col = "blue", xlim = c(0, 1), ylim = c(0, 1),
+     xlab = "1 - specificity", ylab = "Sensitivity", main = "ROC curve and optimal threshold")
+abline(0, 1, lty = 3)
+points(1 - best$spec, best$sens, pch = 16, col = "red", cex = 1.5)
+text(1 - best$spec - 0.03, best$sens + 0.03, best_lab, adj = c(1, 0), cex = 0.8)   # label above-left of the point
+dev.off()
 
 # c. Optimism-corrected AUC, 200 bootstrap repetitions (your boot_optimism)
 bo <- boot_optimism(f_model, dc, B = 200)
 c(apparent = bo$apparent, optimism = bo$optimism, corrected = bo$corrected)
 ci_adj <- ci_app - bo$optimism      # 95% CI: the apparent interval shifted by the mean optimism
 ci_adj
-# The corrected AUC subtracts the mean training-sample advantage (optimism).
-# ci_adj follows the assignment template: a shifted apparent interval, not a
-# full confidence interval accounting for uncertainty in the optimism estimate.
-# This validates the fixed final formula; the earlier interaction search is not
-# repeated, so its additional selection optimism is not fully accounted for.
+# Approximate CI; earlier model selection is not repeated.
 
 # d. 10-fold cross-validation (your cv_auc)
 cv <- cv_auc(f_model, dc, K = 10)
@@ -292,18 +318,7 @@ print(calibration_results, row.names = FALSE)
 par(mar = c(5.1, 4.1, 4.1, 2.1))
 calib_plot(dc$chd69, dc$risk, main = "Calibration, development data")
 
-# Interpretation (Task 5a):
-# The calibration intercept is approximately 0 and the slope is 1.
-# These ideal values are expected for an unpenalised logistic regression with
-# an intercept, fitted by maximum likelihood and evaluated on its training data.
-# The fitted-model score equations yield these values; they are not independent
-# evidence that predictions will be well calibrated for new participants.
-# Decile points lie broadly near the identity line, with local deviations.
-# Ideal intercept/slope do not require a perfectly diagonal calibration curve.
-# A more informative assessment uses held-out predictions (e.g. cv$pred) or,
-# preferably for assessing transportability, an independent external dataset.
-# The intervals returned by calib() are nominal model-based intervals on the
-# development data, not intervals from an independent validation study.
+# Intercept ~0 and slope ~1 are expected on training data; validation is needed.
 
 # b. Model with age group only
 # >>> STUDENT AGEMODEL START
@@ -336,8 +351,7 @@ auc_comparison <- data.frame(
 )
 print(auc_comparison, row.names = FALSE)
 
-# No likelihood-ratio test: agegroup-only and the selected continuous-age
-# model are not nested. More parameters alone do not establish nesting.
+# No LR test: the models are not nested.
 if (ci_diff[1] > 0) {
   cat("The 95% paired bootstrap interval excludes zero: the full model has a higher apparent AUC.\n")
 } else if (ci_diff[2] < 0) {
@@ -345,10 +359,7 @@ if (ci_diff[1] > 0) {
 } else {
   cat("The 95% paired bootstrap interval includes zero: the AUC difference is not statistically clear.\n")
 }
-# This percentile interval follows the assignment's refitted paired bootstrap.
-# Both models are evaluated on their bootstrap training samples; this comparison
-# does not establish improved performance on new data or clinical net benefit.
-# The earlier interaction-selection procedure is not repeated.
+# Apparent AUC comparison; not optimism-corrected.
 
 # d. Both ROC curves in one figure (including the no-positive endpoint).
 rp <- roc_points(dc$chd69, dc$risk)
