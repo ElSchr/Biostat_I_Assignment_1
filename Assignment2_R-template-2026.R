@@ -84,18 +84,30 @@ net_benefit <- function(y, p, pt) {
   stop("TODO: write net_benefit()")
 }
 
-# Optimism-corrected AUC by bootstrap. The WHOLE modelling step is repeated in every bootstrap sample.
+# Optimism-corrected AUC by bootstrap: refit the supplied formula in every sample.
+# Earlier selection of predictors/interactions is NOT repeated by this function.
 boot_optimism <- function(formula, data, B = 200) {
   yname <- all.vars(formula)[1]
   fit   <- glm(formula, data = data, family = binomial)
   app   <- auc(data[[yname]], fitted(fit))       # apparent AUC (given)
   opt   <- numeric(B)
   for (b in seq_len(B)) {
-    # TODO a) draw a bootstrap sample of the rows (with replacement)
-    # TODO b) refit the model on the bootstrap sample
-    # TODO c) AUC of that model on the bootstrap sample
-    # TODO d) AUC of the same model on the ORIGINAL data (use predict(..., newdata = data, type = "response"))
-    # TODO e) opt[b] <- (c) - (d)
+    # a) Sample n rows with replacement; some participants occur more than once.
+    index <- sample.int(nrow(data), size = nrow(data), replace = TRUE)
+    db <- data[index, , drop = FALSE]
+
+    # b) Re-estimate all coefficients using the same model formula.
+    fit_b <- glm(formula, data = db, family = binomial)
+
+    # c) Evaluate the bootstrap model on its own training sample.
+    auc_train <- auc(db[[yname]], fitted(fit_b))
+
+    # d) Evaluate the SAME model on the original data (no refitting).
+    p_original <- predict(fit_b, newdata = data, type = "response")
+    auc_original <- auc(data[[yname]], p_original)
+
+    # e) Estimate the optimism for this repetition.
+    opt[b] <- auc_train - auc_original
   }
   list(apparent = app, optimism = mean(opt), corrected = app - mean(opt), optimism_b = opt)
 }
@@ -103,11 +115,29 @@ boot_optimism <- function(formula, data, B = 200) {
 # K-fold cross-validation with pooled out-of-fold predictions; return the AUC and the predictions
 cv_auc <- function(formula, data, K = 10) {
   yname <- all.vars(formula)[1]
-  # TODO 1) give every row a random fold number 1..K (hint: sample(rep(1:K, length.out = nrow(data))))
-  # TODO 2) for each fold k: fit the model on the other folds, predict risk for the rows in fold k
-  # TODO 3) store the predictions in one vector in the original row order
-  # TODO 4) return list(auc = <AUC of the pooled predictions>, pred = <the predictions>)
-  stop("TODO: write cv_auc()")
+  n <- nrow(data)
+  if (length(K) != 1L || !is.finite(K) || K < 2 || K > n || K != floor(K)) {
+    stop("K must be an integer between 2 and the number of rows.")
+  }
+
+  # 1) Randomly assign approximately equal numbers of people to each fold.
+  fold <- sample(rep(seq_len(K), length.out = n))
+  pred <- rep(NA_real_, n)
+
+  # 2) Fit on the other folds and predict ONLY the held-out fold.
+  # The formula stays fixed; all coefficients are re-estimated each time.
+  for (k in seq_len(K)) {
+    test <- fold == k
+    fit_k <- glm(formula, data = data[!test, , drop = FALSE],
+                 family = binomial)
+
+    # 3) Store each prediction at the person's original row position.
+    pred[test] <- predict(fit_k, newdata = data[test, , drop = FALSE],
+                          type = "response")
+  }
+
+  # 4) One AUC from ALL out-of-fold predictions, not a mean of fold AUCs.
+  list(auc = auc(data[[yname]], pred), pred = pred)
 }
 # <<< STUDENT FUNCTIONS END
 
@@ -211,60 +241,35 @@ summary(fit)
 anova(fit_main, fit, test = "Chisq")    # LR test for the age x arcus interaction
 AIC(fit_main, fit)
 
-# Task 3c: predicted risk of CHD for every person, from the final model, added to the data
-dc$risk <- fitted(fit)        # same as predict(fit, type = "response")
-summary(dc$risk)              # distribution of the predicted risks
-tapply(dc$risk, dc$chd69, summary)   # predicted risks among non-cases (0) and cases (1)
-c(mean_predicted = mean(dc$risk), observed_prevalence = mean(dc$chd69))
-head(dc[, c("id", "age0", "arcus0", "chd69", "risk")])
+# Task 3c: predicted risk of CHD for every person, from the final model
+dc$risk <- fitted(fit)
 # <<< STUDENT MODEL END
 summary(dc$risk)
 
 # ---------------------------------------------------------------- 4. Discrimination
 # a. ROC curve and AUC with 95% CI
 rp <- roc_points(dc$chd69, dc$risk)
-plot(1 - rp$spec, rp$sens, type = "l", lwd = 2, col = "#D9822B", xlab = "1 - specificity", ylab = "Sensitivity", main = "ROC curve")
+plot(1 - rp$spec, rp$sens, type = "l", lwd = 2, col = "red", xlab = "1 - specificity", ylab = "Sensitivity", main = "ROC curve")
 abline(0, 1, lty = 3)
-auc_app <- auc(dc$chd69, dc$risk)                 # apparent AUC (Mann-Whitney)
-ci_app  <- auc_ci(dc$chd69, dc$risk)              # 95% percentile bootstrap CI (1000 resamples)
+auc_app <- auc(dc$chd69, dc$risk)
+ci_app  <- auc_ci(dc$chd69, dc$risk)
 c(AUC = auc_app, ci_app)
 
-# Same ROC curve saved as a PNG for the report (plots/task4a.png)
-png("task4a.png", width = 1800, height = 1800, res = 300)
-plot(1 - rp$spec, rp$sens, type = "l", lwd = 2, col = "#D9822B", xlim = c(0, 1), ylim = c(0, 1),
-     xlab = "1 - specificity", ylab = "Sensitivity", main = "ROC curve, final model")
-abline(0, 1, lty = 3)
-legend("bottomright", sprintf("AUC = %.3f (95%% CI %.3f-%.3f)", auc_app, ci_app[1], ci_app[2]),
-       col = "#D9822B", lwd = 2, bty = "n")
-dev.off()   # closes the PNG; the file is saved in the working directory, see getwd()
-
 # b. Threshold that maximises sensitivity + specificity
-best <- rp[which.max(rp$youden), ]   # Youden index J = sens + spec - 1 is maximal here
+best <- rp[which.max(rp$youden), ]
 best
-points(1 - best$spec, best$sens, pch = 16, col = "#1F3A68", cex = 1.5)
-best_lab <- sprintf("Threshold %.1f%%\nSensitivity %.2f\nSpecificity %.2f", 100 * best$threshold, best$sens, best$spec)
-text(1 - best$spec - 0.03, best$sens + 0.03, best_lab, adj = c(1, 0), cex = 0.8)   # label above-left of the point
-
-# 2x2 table at the chosen threshold (predict "case" if risk >= threshold)
-pred_case <- dc$risk >= best$threshold
-table(predicted = factor(pred_case, levels = c(TRUE, FALSE), labels = c("CHD", "No CHD")),
-      observed  = factor(dc$chd69,  levels = c(1, 0),        labels = c("CHD", "No CHD")))
-
-# ROC curve with the chosen threshold, saved as a PNG for the report (plots/task4b.png)
-png("task4b.png", width = 1800, height = 1800, res = 300)
-plot(1 - rp$spec, rp$sens, type = "l", lwd = 2, col = "#D9822B", xlim = c(0, 1), ylim = c(0, 1),
-     xlab = "1 - specificity", ylab = "Sensitivity", main = "ROC curve and optimal threshold")
-abline(0, 1, lty = 3)
-points(1 - best$spec, best$sens, pch = 16, col = "#1F3A68", cex = 1.5)
-text(1 - best$spec - 0.03, best$sens + 0.03, best_lab, adj = c(1, 0), cex = 0.8)   # label above-left of the point
-dev.off()
+points(1 - best$spec, best$sens, pch = 16, col = "green", cex = 1.5)
 
 # c. Optimism-corrected AUC, 200 bootstrap repetitions (your boot_optimism)
 bo <- boot_optimism(f_model, dc, B = 200)
 c(apparent = bo$apparent, optimism = bo$optimism, corrected = bo$corrected)
 ci_adj <- ci_app - bo$optimism      # 95% CI: the apparent interval shifted by the mean optimism
 ci_adj
-# TODO: is there a difference between the apparent and the corrected AUC? Why (or why not)?
+# The corrected AUC subtracts the mean training-sample advantage (optimism).
+# ci_adj follows the assignment template: a shifted apparent interval, not a
+# full confidence interval accounting for uncertainty in the optimism estimate.
+# This validates the fixed final formula; the earlier interaction search is not
+# repeated, so its additional selection optimism is not fully accounted for.
 
 # d. 10-fold cross-validation (your cv_auc)
 cv <- cv_auc(f_model, dc, K = 10)
@@ -275,34 +280,91 @@ c(apparent = auc_app, bootstrap_corrected = bo$corrected, cv10 = cv$auc)
 # a. Calibration curve, intercept and slope
 cal <- calib(dc$chd69, dc$risk)
 cal
+calibration_results <- data.frame(
+  measure = c("Calibration intercept (slope fixed at 1)", "Calibration slope"),
+  estimate = c(cal$intercept, cal$slope),
+  lower_95 = c(cal$intercept_ci[1], cal$slope_ci[1]),
+  upper_95 = c(cal$intercept_ci[2], cal$slope_ci[2])
+)
+print(calibration_results, row.names = FALSE)
+
+# Restore space for axis labels after the table's custom plot margins.
+par(mar = c(5.1, 4.1, 4.1, 2.1))
 calib_plot(dc$chd69, dc$risk, main = "Calibration, development data")
-# TODO: why are the intercept and the slope (almost) exactly 0 and 1 here? What would you need to see a real test?
+
+# Interpretation (Task 5a):
+# The calibration intercept is approximately 0 and the slope is 1.
+# These ideal values are expected for an unpenalised logistic regression with
+# an intercept, fitted by maximum likelihood and evaluated on its training data.
+# The fitted-model score equations yield these values; they are not independent
+# evidence that predictions will be well calibrated for new participants.
+# Decile points lie broadly near the identity line, with local deviations.
+# Ideal intercept/slope do not require a perfectly diagonal calibration curve.
+# A more informative assessment uses held-out predictions (e.g. cv$pred) or,
+# preferably for assessing transportability, an independent external dataset.
+# The intervals returned by calib() are nominal model-based intervals on the
+# development data, not intervals from an independent validation study.
 
 # b. Model with age group only
 # >>> STUDENT AGEMODEL START
-f_age      <- NULL    # TODO chd69 ~ agegroup
-m_age      <- NULL    # TODO glm(...)
-dc$risk_age <- NULL   # TODO fitted risks
+f_age <- chd69 ~ agegroup
+m_age <- glm(f_age, data = dc, family = binomial)
+dc$risk_age <- fitted(m_age)
 # <<< STUDENT AGEMODEL END
 auc_age <- auc(dc$chd69, dc$risk_age)
 c(full = auc_app, agegroup = auc_age)
 
-# c. Compare the two AUCs: paired bootstrap of the difference (both models refitted in every sample)
-diffs <- replicate(1000, {
-  db <- dc[sample(nrow(dc), replace = TRUE), ]
-  a1 <- auc(db$chd69, fitted(glm(f_model, data = db, family = binomial)))
-  a2 <- auc(db$chd69, fitted(glm(f_age,   data = db, family = binomial)))
-  a1 - a2
-})
-c(difference = auc_app - auc_age, quantile(diffs, c(0.025, 0.975)))
-anova(m_age, fit, test = "Chisq")     # the models are nested: likelihood ratio test
-# TODO: interpret
+# c. Paired bootstrap: refit BOTH fixed model formulas on the SAME sample.
+# This compares apparent AUCs; it is not an optimism-corrected comparison.
+set.seed(2025)  # reproducible even when this section is run separately
+B_compare <- 1000
+diffs <- numeric(B_compare)
+for (b in seq_len(B_compare)) {
+  index <- sample.int(nrow(dc), size = nrow(dc), replace = TRUE)
+  db <- dc[index, , drop = FALSE]
+  fit_full_b <- glm(f_model, data = db, family = binomial)
+  fit_age_b <- glm(f_age, data = db, family = binomial)
+  a1 <- auc(db$chd69, fitted(fit_full_b))
+  a2 <- auc(db$chd69, fitted(fit_age_b))
+  diffs[b] <- a1 - a2
+}
+auc_diff <- auc_app - auc_age
+ci_diff <- quantile(diffs, c(0.025, 0.975))
+auc_comparison <- data.frame(
+  full_auc = auc_app, agegroup_auc = auc_age, difference = auc_diff,
+  lower_95 = unname(ci_diff[1]), upper_95 = unname(ci_diff[2])
+)
+print(auc_comparison, row.names = FALSE)
 
-# d. Both ROC curves in one figure
+# No likelihood-ratio test: agegroup-only and the selected continuous-age
+# model are not nested. More parameters alone do not establish nesting.
+if (ci_diff[1] > 0) {
+  cat("The 95% paired bootstrap interval excludes zero: the full model has a higher apparent AUC.\n")
+} else if (ci_diff[2] < 0) {
+  cat("The 95% paired bootstrap interval excludes zero: the age-group model has a higher apparent AUC.\n")
+} else {
+  cat("The 95% paired bootstrap interval includes zero: the AUC difference is not statistically clear.\n")
+}
+# This percentile interval follows the assignment's refitted paired bootstrap.
+# Both models are evaluated on their bootstrap training samples; this comparison
+# does not establish improved performance on new data or clinical net benefit.
+# The earlier interaction-selection procedure is not repeated.
+
+# d. Both ROC curves in one figure (including the no-positive endpoint).
+rp <- roc_points(dc$chd69, dc$risk)
 rp_age <- roc_points(dc$chd69, dc$risk_age)
-plot(1 - rp$spec, rp$sens, type = "l", lwd = 2, col = "red", xlab = "1 - specificity", ylab = "Sensitivity", main = "ROC curves")
-lines(1 - rp_age$spec, rp_age$sens, lwd = 2, col = "blue"); abline(0, 1, lty = 3)
-legend("bottomright", c(sprintf("Full model, AUC %.2f", auc_app), sprintf("Age group only, AUC %.2f", auc_age)), col = c("red", "blue"), lwd = 2, bty = "n")
+par(mar = c(5.1, 4.1, 4.1, 2.1))
+plot(c(0, rev(1 - rp$spec)), c(0, rev(rp$sens)),
+     type = "l", lwd = 2, col = "red", xlim = c(0, 1), ylim = c(0, 1),
+     xlab = "1 - specificity", ylab = "Sensitivity", main = "ROC curves")
+lines(c(0, rev(1 - rp_age$spec)), c(0, rev(rp_age$sens)),
+      col = "blue", lwd = 2, lty = 2)
+abline(0, 1, lty = 3)
+legend("bottomright",
+       c(sprintf("Full model, AUC %.3f", auc_app),
+         sprintf("Age group only, AUC %.3f", auc_age)),
+       col = c("red", "blue"), lwd = 2, lty = c(1, 2), bty = "n")
+# Agegroup yields only three distinct predicted risks, hence few ROC vertices.
 
 # ---------------------------------------------------------------- 6. Decision curve analysis
 pt <- seq(0.01, 0.35, by = 0.01)
