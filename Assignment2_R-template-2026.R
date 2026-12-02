@@ -167,25 +167,97 @@ print(paste("Overall prevalence of CHD:", round(prevalence_chd, 3)))
 #   Use AIC() and anova(m1, m2, test = "Chisq").
 # Define f_model (the formula), fit (the glm), and the predicted risk dc$risk for every person.
 # >>> STUDENT MODEL START
-f_model <- NULL     # TODO e.g. chd69 ~ ...
-fit     <- NULL     # TODO glm(f_model, data = dc, family = binomial)
-dc$risk <- NULL     # TODO fitted risks
+# Task 3a: multivariable logistic regression (binary outcome) with all pre-specified predictors
+# Age, cholesterol, SBP and BMI kept continuous (linear on the logit scale as a starting point)
+f_model <- chd69 ~ age0 + cholmmol + sbp10 + bmi + smokerf + arcus0 + dibpat0f
+fit     <- glm(f_model, data = dc, family = binomial)
+summary(fit)
+
+# Task 3b: compare candidate specifications of the same predictors (AIC and likelihood ratio tests)
+library(splines)   # ships with base R; natural cubic splines ns()
+m_agegrp <- update(fit, . ~ . - age0 + agegroup)                       # age as a categorical variable
+m_int    <- update(fit, . ~ . + age0:dibpat0f)                         # age x behaviour type interaction
+m_spline <- update(fit, . ~ . - age0 - cholmmol - sbp10 - bmi +
+                     ns(age0, 3) + ns(cholmmol, 3) + ns(sbp10, 3) + ns(bmi, 3))  # non-linear effects (3 df each)
+AIC(fit, m_agegrp, m_int, m_spline)
+anova(fit, m_int,    test = "Chisq")   # nested: does the interaction improve the fit?
+anova(fit, m_spline, test = "Chisq")   # nested: do the non-linear terms improve the fit?
+
+# Task 3b (interactions): exploration of ALL two-way interactions between the 7 predictors
+# Step 1: global (chunk) likelihood ratio test, all 21 interactions added at once (one single test)
+m_allint <- glm(chd69 ~ (age0 + cholmmol + sbp10 + bmi + smokerf + arcus0 + dibpat0f)^2,
+                data = dc, family = binomial)
+anova(fit, m_allint, test = "Chisq")
+AIC(fit, m_allint)
+
+# Step 2: each interaction added on its own to the main model, LR test and AIC
+int_terms <- attr(terms(m_allint), "term.labels")
+int_terms <- int_terms[grepl(":", int_terms)]                          # the 21 interaction terms
+int_tab <- t(sapply(int_terms, function(term) {
+  m_t <- update(fit, as.formula(paste(". ~ . +", term)))
+  lrt <- anova(fit, m_t, test = "Chisq")
+  c(LR_chisq = lrt$Deviance[2], p = lrt$`Pr(>Chi)`[2], AIC = AIC(m_t))
+}))
+int_tab <- as.data.frame(int_tab[order(int_tab[, "p"]), ])   # sorted by p-value
+round(int_tab, 4)
+
+# Step 3: final model. Of the two interactions significant at 5% (cholmmol:bmi, age0:arcus0),
+# only age x arcus is supported by previous studies (arcus mainly a CHD marker in younger men),
+# so it is added to the main-effects model; cholmmol:bmi is considered a chance finding.
+fit_main <- fit                                                        # main-effects model (Task 3a)
+f_model  <- chd69 ~ age0 + cholmmol + sbp10 + bmi + smokerf + arcus0 + dibpat0f + age0:arcus0
+fit      <- glm(f_model, data = dc, family = binomial)                 # FINAL model
+summary(fit)
+anova(fit_main, fit, test = "Chisq")    # LR test for the age x arcus interaction
+AIC(fit_main, fit)
+
+# Task 3c: predicted risk of CHD for every person, from the final model, added to the data
+dc$risk <- fitted(fit)        # same as predict(fit, type = "response")
+summary(dc$risk)              # distribution of the predicted risks
+tapply(dc$risk, dc$chd69, summary)   # predicted risks among non-cases (0) and cases (1)
+c(mean_predicted = mean(dc$risk), observed_prevalence = mean(dc$chd69))
+head(dc[, c("id", "age0", "arcus0", "chd69", "risk")])
 # <<< STUDENT MODEL END
 summary(dc$risk)
 
 # ---------------------------------------------------------------- 4. Discrimination
 # a. ROC curve and AUC with 95% CI
 rp <- roc_points(dc$chd69, dc$risk)
-plot(1 - rp$spec, rp$sens, type = "l", lwd = 2, col = "red", xlab = "1 - specificity", ylab = "Sensitivity", main = "ROC curve")
+plot(1 - rp$spec, rp$sens, type = "l", lwd = 2, col = "#D9822B", xlab = "1 - specificity", ylab = "Sensitivity", main = "ROC curve")
 abline(0, 1, lty = 3)
-auc_app <- auc(dc$chd69, dc$risk)
-ci_app  <- auc_ci(dc$chd69, dc$risk)
+auc_app <- auc(dc$chd69, dc$risk)                 # apparent AUC (Mann-Whitney)
+ci_app  <- auc_ci(dc$chd69, dc$risk)              # 95% percentile bootstrap CI (1000 resamples)
 c(AUC = auc_app, ci_app)
 
+# Same ROC curve saved as a PNG for the report (plots/task4a.png)
+png("task4a.png", width = 1800, height = 1800, res = 300)
+plot(1 - rp$spec, rp$sens, type = "l", lwd = 2, col = "#D9822B", xlim = c(0, 1), ylim = c(0, 1),
+     xlab = "1 - specificity", ylab = "Sensitivity", main = "ROC curve, final model")
+abline(0, 1, lty = 3)
+legend("bottomright", sprintf("AUC = %.3f (95%% CI %.3f-%.3f)", auc_app, ci_app[1], ci_app[2]),
+       col = "#D9822B", lwd = 2, bty = "n")
+dev.off()   # closes the PNG; the file is saved in the working directory, see getwd()
+
 # b. Threshold that maximises sensitivity + specificity
-best <- rp[which.max(rp$youden), ]
+best <- rp[which.max(rp$youden), ]   # Youden index J = sens + spec - 1 is maximal here
 best
-points(1 - best$spec, best$sens, pch = 16, col = "green", cex = 1.5)
+points(1 - best$spec, best$sens, pch = 16, col = "#1F3A68", cex = 1.5)
+best_lab <- sprintf("Threshold %.1f%%\nSensitivity %.2f\nSpecificity %.2f", 100 * best$threshold, best$sens, best$spec)
+text(1 - best$spec - 0.03, best$sens + 0.03, best_lab, adj = c(1, 0), cex = 0.8)   # label above-left of the point
+
+# 2x2 table at the chosen threshold (predict "case" if risk >= threshold)
+pred_case <- dc$risk >= best$threshold
+table(predicted = factor(pred_case, levels = c(TRUE, FALSE), labels = c("CHD", "No CHD")),
+      observed  = factor(dc$chd69,  levels = c(1, 0),        labels = c("CHD", "No CHD")))
+
+# ROC curve with the chosen threshold, saved as a PNG for the report (plots/task4b.png)
+png("task4b.png", width = 1800, height = 1800, res = 300)
+plot(1 - rp$spec, rp$sens, type = "l", lwd = 2, col = "#D9822B", xlim = c(0, 1), ylim = c(0, 1),
+     xlab = "1 - specificity", ylab = "Sensitivity", main = "ROC curve and optimal threshold")
+abline(0, 1, lty = 3)
+points(1 - best$spec, best$sens, pch = 16, col = "#1F3A68", cex = 1.5)
+text(1 - best$spec - 0.03, best$sens + 0.03, best_lab, adj = c(1, 0), cex = 0.8)   # label above-left of the point
+dev.off()
 
 # c. Optimism-corrected AUC, 200 bootstrap repetitions (your boot_optimism)
 bo <- boot_optimism(f_model, dc, B = 200)
