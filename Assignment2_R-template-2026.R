@@ -77,11 +77,16 @@ nb_all <- function(y, pt) { prev <- mean(y); prev - (1 - prev) * pt / (1 - pt) }
 # Net benefit of using the model at risk threshold(s) pt:  NB = TP/n - FP/n * pt/(1 - pt)
 # Return one value per threshold in pt.
 net_benefit <- function(y, p, pt) {
-  # TODO: for each threshold t in pt
-  #   TP = number with p >= t and y == 1
-  #   FP = number with p >= t and y == 0
-  #   NB = TP/n - FP/n * t/(1 - t)
-  stop("TODO: write net_benefit()")
+  n <- length(y)
+  
+  sapply(pt, function(t) {
+    predicted_positive <- p >= t
+    
+    TP <- sum(predicted_positive & y == 1)
+    FP <- sum(predicted_positive & y == 0)
+    
+    TP / n - (FP / n) * (t / (1 - t))
+  })
 }
 
 # Optimism-corrected AUC by bootstrap: refit the supplied formula in every sample.
